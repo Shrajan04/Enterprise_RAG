@@ -16,6 +16,8 @@
 # ================================================================
 
 import chromadb
+import re
+from rank_bm25 import BM25Okapi
 
 client = chromadb.PersistentClient(
     path="./chroma_db"
@@ -75,4 +77,53 @@ def delete_document(document_id: int):
         }
     )
 
+def _tokenize(text: str) -> list[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+def hybrid_search_documents(
+    query: str,
+    query_embedding: list[float],
+    user_id: int,
+    top_k: int = 5,
+    candidates: int = 20,
+):
+    # 1. Vector ranking (meaning)
+    vec = collection.query(
+        query_embeddings=[query_embedding],
+        n_results=candidates,
+        where={"user_id": str(user_id)},
+    )
+    vec_ids = vec["ids"][0]
+
+    # 2. Keyword ranking (BM25) over this user's chunks only
+    everything = collection.get(
+        where={"user_id": str(user_id)},
+        include=["documents", "metadatas"],
+    )
+    all_ids = everything["ids"]
+    all_docs = everything["documents"]
+    all_meta = everything["metadatas"]
+
+    if not all_ids:
+        return {"documents": [[]], "metadatas": [[]]}
+
+    bm25 = BM25Okapi([_tokenize(d) for d in all_docs])
+    scores = bm25.get_scores(_tokenize(query))
+    ranked = sorted(range(len(all_ids)), key=lambda i: scores[i], reverse=True)
+    bm25_ids = [all_ids[i] for i in ranked[:candidates] if scores[i] > 0]
+
+    # 3. Reciprocal Rank Fusion
+    fused = {}
+    for ranking in (vec_ids, bm25_ids):
+        for rank, chunk_id in enumerate(ranking):
+            fused[chunk_id] = fused.get(chunk_id, 0) + 1 / (60 + rank + 1)
+
+    best_ids = sorted(fused, key=fused.get, reverse=True)[:top_k]
+
+    by_id = {cid: (doc, meta) for cid, doc, meta in zip(all_ids, all_docs, all_meta)}
+    documents = [by_id[cid][0] for cid in best_ids if cid in by_id]
+    metadatas = [by_id[cid][1] for cid in best_ids if cid in by_id]
+
+    return {"documents": [documents], "metadatas": [metadatas]}
     
