@@ -126,4 +126,13 @@ def hybrid_search_documents(
     metadatas = [by_id[cid][1] for cid in best_ids if cid in by_id]
 
     return {"documents": [documents], "metadatas": [metadatas]}
-    
+
+
+def get_user_chunks(user_id: int, limit: int = 12):
+    """Return the first `limit` chunks of this user's documents (no search)."""
+    results = collection.get(
+        where={"user_id": str(user_id)},
+        limit=limit,
+        include=["documents", "metadatas"],
+    )
+    return results["documents"], results["metadatas"]
