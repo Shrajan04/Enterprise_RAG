@@ -4,10 +4,15 @@ from langgraph.graph import StateGraph, END
 
 from services.smalltalk import small_talk_reply
 from services.embedding_service import create_query_embedding
-from services.vector_store import hybrid_search_documents
+from services.vector_store import hybrid_search_documents, get_user_chunks
 from services.llm_service import llm, generate_answer, rewrite_question, NOT_FOUND
 
 NO_DOCS = "I couldn't find anything relevant in your documents. Upload a document first."
+
+OVERVIEW_QUESTION = (
+    "Give a clear, well organised summary of the main content of these "
+    "documents, using short headings or bullet points."
+)
 
 
 class AgentState(TypedDict, total=False):
@@ -31,6 +36,36 @@ def _text(content) -> str:
     return content.strip()
 
 
+def _sources_from(metas, docs=None) -> List[Dict[str, Any]]:
+    sources, seen = [], set()
+    for i, meta in enumerate(metas):
+        doc_id = meta["document_id"]
+        if doc_id in seen:
+            continue
+        seen.add(doc_id)
+        snippet = docs[i][:200] if docs else ""
+        sources.append(
+            {"document_id": int(doc_id), "filename": meta["filename"], "snippet": snippet}
+        )
+    return sources
+
+
+def is_overview(query: str) -> bool:
+    """Ask Gemini whether this is a general 'what is in my docs' request."""
+    prompt = f"""
+A user is chatting with an assistant about their uploaded documents.
+Message: "{query}"
+
+Is the user asking for a general overview of the documents (summary, revise,
+explain, what is in it, key points) WITHOUT naming a specific topic?
+Reply with only OVERVIEW or SPECIFIC.
+"""
+    try:
+        return _text(llm.invoke(prompt).content).upper().startswith("OVERVIEW")
+    except Exception:
+        return False
+
+
 # ---------- nodes ----------
 
 def small_talk_node(state: AgentState):
@@ -45,6 +80,11 @@ def rewrite_node(state: AgentState):
         "standalone": rewrite_question(state["query"], state.get("history", [])),
         "retries": 0,
     }
+
+
+def overview_node(state: AgentState):
+    docs, metas = get_user_chunks(state["user_id"], limit=12)
+    return {"documents": docs, "metadatas": metas, "standalone": OVERVIEW_QUESTION}
 
 
 def retrieve_node(state: AgentState):
@@ -101,29 +141,36 @@ def answer_node(state: AgentState):
     )
     if NOT_FOUND in answer:
         return {"answer": answer, "sources": []}
-
-    sources, seen = [], set()
-    for meta, text in zip(state["metadatas"], state["documents"]):
-        doc_id = meta["document_id"]
-        if doc_id in seen:
-            continue
-        seen.add(doc_id)
-        sources.append(
-            {"document_id": int(doc_id), "filename": meta["filename"], "snippet": text[:200]}
-        )
-    return {"answer": answer, "sources": sources}
+    return {
+        "answer": answer,
+        "sources": _sources_from(state["metadatas"], state["documents"]),
+    }
 
 
 def not_found_node(state: AgentState):
-    if not state.get("documents"):
+    """Search failed twice. Safety net: let the model read the document's own
+    chunks. It still refuses if the answer is really not in the text."""
+    docs, metas = get_user_chunks(state["user_id"], limit=12)
+    if not docs:
         return {"answer": NO_DOCS, "sources": []}
-    return {"answer": NOT_FOUND, "sources": []}
+    answer = generate_answer(
+        question=state["query"],
+        context="\n\n".join(docs),
+        history=state.get("history", []),
+    )
+    if NOT_FOUND in answer:
+        return {"answer": NOT_FOUND, "sources": []}
+    return {"answer": answer, "sources": _sources_from(metas)}
 
 
 # ---------- routing decisions ----------
 
 def after_small_talk(state: AgentState):
     return "done" if state.get("answer") else "rewrite"
+
+
+def after_rewrite(state: AgentState):
+    return "overview" if is_overview(state["query"]) else "retrieve"
 
 
 def after_grade(state: AgentState):
@@ -139,6 +186,7 @@ def after_grade(state: AgentState):
 graph = StateGraph(AgentState)
 graph.add_node("small_talk", small_talk_node)
 graph.add_node("rewrite", rewrite_node)
+graph.add_node("overview", overview_node)
 graph.add_node("retrieve", retrieve_node)
 graph.add_node("grade", grade_node)
 graph.add_node("broaden", broaden_node)
@@ -147,7 +195,10 @@ graph.add_node("not_found", not_found_node)
 
 graph.set_entry_point("small_talk")
 graph.add_conditional_edges("small_talk", after_small_talk, {"done": END, "rewrite": "rewrite"})
-graph.add_edge("rewrite", "retrieve")
+graph.add_conditional_edges(
+    "rewrite", after_rewrite, {"overview": "overview", "retrieve": "retrieve"}
+)
+graph.add_edge("overview", "answer")
 graph.add_edge("retrieve", "grade")
 graph.add_conditional_edges(
     "grade", after_grade, {"answer": "answer", "broaden": "broaden", "not_found": "not_found"}
