@@ -15,7 +15,7 @@
 
 
 import base64
-
+import os
 import pymupdf
 from langchain_core.messages import HumanMessage
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -76,3 +76,23 @@ def chunk_text(text: str) -> list[str]:
     chunks = text_splitter.split_text(text)
 
     return chunks
+
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
+TEXT_EXTS = {".txt", ".md"}
+PDF_EXTS = {".pdf"}
+ALLOWED_EXTS = IMAGE_EXTS | TEXT_EXTS | PDF_EXTS
+
+
+def extract_text(file_path: str) -> str:
+    """Pick the right reader based on the file extension."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in PDF_EXTS:
+        return extract_text_from_pdf(file_path)
+    if ext in TEXT_EXTS:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    if ext in IMAGE_EXTS:
+        with open(file_path, "rb") as f:
+            return ocr_page_image(f.read())
+    raise ValueError(f"Unsupported file type: {ext}")

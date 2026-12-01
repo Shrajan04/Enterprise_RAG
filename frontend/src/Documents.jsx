@@ -41,8 +41,8 @@ export default function Documents() {
     <section className="panel">
       <h2>Library</h2>
       <label className="upload">
-        {busy ? "Processing..." : "Upload a PDF"}
-        <input type="file" accept=".pdf" onChange={upload} disabled={busy} />
+        {busy ? "Processing..." : "Upload a file"}
+        <input type="file" accept=".pdf,.txt,.md,.png,.jpg,.jpeg" onChange={upload} disabled={busy} />
       </label>
       {error && <p className="error">{error}</p>}
       {docs.length === 0 && <p className="empty">No documents yet.</p>}

@@ -21,7 +21,7 @@ import os
 import shutil
 import uuid
 
-from services.document_processor import extract_text_from_pdf, chunk_text
+from services.document_processor import extract_text, chunk_text, ALLOWED_EXTS, TEXT_EXTS
 
 from services.embedding_service import create_embeddings, create_query_embedding
 
@@ -43,25 +43,38 @@ def upload_document(
     db: Session = Depends(get_db)
 ):
     original_name = os.path.basename(file.filename or "")
+    ext = os.path.splitext(original_name)[1].lower()
 
-    # 1. Validate: extension, then real PDF header
-    if not original_name.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
-    if file.file.read(5) != b"%PDF-":
-        raise HTTPException(status_code=400, detail="File is not a valid PDF")
+    # 1. Validate: extension, then real content signature
+    if ext not in ALLOWED_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Allowed types: PDF, TXT, MD, PNG, JPG",
+        )
+    head = file.file.read(8)
     file.file.seek(0)
+    signatures = {
+        ".pdf": head.startswith(b"%PDF-"),
+        ".png": head.startswith(b"\x89PNG\r\n\x1a\n"),
+        ".jpg": head.startswith(b"\xff\xd8\xff"),
+        ".jpeg": head.startswith(b"\xff\xd8\xff"),
+    }
+    if ext in signatures and not signatures[ext]:
+        raise HTTPException(status_code=400, detail=f"File is not a valid {ext[1:].upper()}")
+    if ext in TEXT_EXTS and b"\x00" in head:
+        raise HTTPException(status_code=400, detail="File is not a valid text file")
 
-    # 2. Save under a server-generated name
+    # 2. Save under a server-generated name (keep the real extension)
     upload_dir = "uploads"
     os.makedirs(upload_dir, exist_ok=True)
-    file_path = os.path.join(upload_dir, f"{uuid.uuid4().hex}.pdf")
+    file_path = os.path.join(upload_dir, f"{uuid.uuid4().hex}{ext}")
 
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
     document = None
     try:
-        text = extract_text_from_pdf(file_path)
+        text = extract_text(file_path)
         chunks = chunk_text(text)
         if not chunks:
             raise ValueError("No text could be extracted from this PDF")

@@ -17,3 +17,14 @@ __pycache__/
 
 # Windows
 Thumbs.db
+
+# Uploaded files and vector DB (user data, not code)
+uploads/
+chroma_db/
+
+# Tests
+.pytest_cache/
+
+# Frontend
+node_modules/
+dist/
