@@ -32,3 +32,8 @@ class UserResponse(BaseModel):
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
+
+class AdminLogin(BaseModel):
+    email: EmailStr
+    password: str
+    admin_key: str

@@ -20,7 +20,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from database.dependencies import get_db
-from Schemas.user import UserCreate, UserLogin
+from Schemas.user import UserCreate, UserLogin, AdminLogin
+import secrets
 from config.settings import settings
 
 from models.user import User
@@ -28,11 +29,14 @@ from utils.security import hash_password, verify_password
 
 from utils.jwt_handler import create_access_token
 
-from utils.auth import get_current_user
+from utils.auth import get_current_user, require_admin
+ 
 
 from routes.documents import router as document_router
 
 from routes.chat import router as chat_router
+
+from routes.shared_documents import router as shared_router
 
 
 
@@ -53,48 +57,10 @@ app.include_router(document_router)
 
 app.include_router(chat_router)
 
+app.include_router(shared_router)
 
 
-@app.post("/register")
-def register(
-    user: UserCreate,
-    db: Session = Depends(get_db)
-):
-    existing_user = db.query(User).filter(User.email == user.email).first()
 
-    if existing_user:
-        
-         raise HTTPException(
-            status_code=400,
-            detail="Email already registered"
-             )
-
-    existing_username = (
-    db.query(User)
-    .filter(User.username == user.username)
-    .first()
-    )
-
-    if existing_username:
-        raise HTTPException(
-        status_code=400,
-        detail="Username already taken"
-    )
-    hashed_password = hash_password(user.password)
-
-    new_user = User(
-        username=user.username,
-        email=user.email,
-        password=hashed_password
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-
-    return {
-    "message": "User registered successfully",
-    "user_id": new_user.id
-    }
 
 @app.post("/login")
 def login(
@@ -124,6 +90,46 @@ def login(
     "access_token": token,
     "token_type": "bearer"
     }
+
+@app.post("/admin/login")
+def admin_login(body: AdminLogin, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == body.email).first()
+
+    key_ok = secrets.compare_digest(
+        body.admin_key.encode(), settings.admin_secret_key.encode()
+    )
+    if (
+        not user
+        or not user.is_admin
+        or not verify_password(body.password, user.password)
+        or not key_ok
+    ):
+        raise HTTPException(status_code=401, detail="Invalid admin credentials")
+
+    token = create_access_token(data={"sub": user.email, "admin": True})
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@app.post("/admin/users")
+def admin_create_user(
+    user: UserCreate,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if db.query(User).filter(User.email == user.email).first():
+        raise HTTPException(status_code=400, detail="Email already registered")
+    if db.query(User).filter(User.username == user.username).first():
+        raise HTTPException(status_code=400, detail="Username already taken")
+
+    new_user = User(
+        username=user.username,
+        email=user.email,
+        password=hash_password(user.password),
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return {"message": "User created", "user_id": new_user.id}
 
 @app.get("/profile")
 def profile(

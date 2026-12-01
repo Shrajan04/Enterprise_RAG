@@ -136,3 +136,7 @@ def get_user_chunks(user_id: int, limit: int = 12):
         include=["documents", "metadatas"],
     )
     return results["documents"], results["metadatas"]
+
+def _scope(user_id: int):
+    """A user can see their own chunks and the company-wide shared ones."""
+    return {"$or": [{"user_id": str(user_id)}, {"user_id": "shared"}]}

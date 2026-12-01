@@ -63,3 +63,16 @@ def get_current_user(
         )
 
     return user
+
+def require_admin(
+    token: str = Depends(oauth2_scheme),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    if not current_user.is_admin or payload.get("admin") is not True:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user

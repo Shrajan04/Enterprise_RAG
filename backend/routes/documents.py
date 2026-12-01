@@ -121,7 +121,7 @@ def list_documents(
 ):
     documents = (
         db.query(Document)
-        .filter(Document.user_id == current_user.id)
+        .filter(Document.user_id == current_user.id, Document.is_shared == False)
         .order_by(Document.created_at.desc())
         .all()
     )

@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     # gemini api key
     gemini_api_key: str
 
+    # admin secret key
+    admin_secret_key: str
+
     model_config = {
         "env_file": ".env",
         "case_sensitive": False
